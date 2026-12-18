@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { downloadBriefFile } from '../api/briefApi'
+import { downloadBriefFile, UnauthorizedError } from '../api/briefApi'
 import { buildEvidenceList } from '../utils/briefHelpers'
 import { formatFullBriefText } from '../utils/clipboard'
 import { ClarityScoreCard } from './ClarityScoreCard'
+import { ContradictionsSection } from './ContradictionsSection'
 import { CopyButton } from './CopyButton'
 import { DeliverablesSection } from './DeliverablesSection'
 import { EvidenceSection } from './EvidenceSection'
@@ -10,12 +11,22 @@ import { AlertIcon, ArrowLeftIcon, DownloadIcon } from './Icons'
 import { OverviewCard } from './OverviewCard'
 import { QuestionsSection } from './QuestionsSection'
 import { RequirementSection } from './RequirementSection'
+import { VagueTermsSection } from './VagueTermsSection'
 
-export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
+export function ResultsDashboard({
+  brief,
+  onUpdateBrief,
+  onBackToInput,
+  onUnauthorized,
+  readOnly = false,
+  backLabel = 'Edit Original Request',
+  metaNote,
+}) {
   const [downloadingFormat, setDownloadingFormat] = useState(null)
   const [exportError, setExportError] = useState('')
 
   function updateField(key, value) {
+    if (readOnly || !onUpdateBrief) return
     onUpdateBrief((prev) => {
       const next = { ...prev, [key]: value }
 
@@ -33,6 +44,10 @@ export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
     try {
       await downloadBriefFile(brief, format)
     } catch (error) {
+      if (error instanceof UnauthorizedError && onUnauthorized) {
+        onUnauthorized()
+        return
+      }
       setExportError(error.message || `Could not download ${format.toUpperCase()} file.`)
     } finally {
       setDownloadingFormat(null)
@@ -43,13 +58,25 @@ export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
     <div className="dashboard">
       <div className="dashboard-toolbar">
         <div className="toolbar-left">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onBackToInput}>
-            <ArrowLeftIcon />
-            Edit Original Request
-          </button>
+          {onBackToInput && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onBackToInput}>
+              <ArrowLeftIcon />
+              {backLabel}
+            </button>
+          )}
           <span className="toolbar-meta">
-            Generated at {brief.generatedAt} &middot; Click any item to edit inline
+            {metaNote ||
+              (readOnly
+                ? `Generated at ${brief.generatedAt} · Read-only review`
+                : `Generated at ${brief.generatedAt} · Click any item to edit inline`)}
           </span>
+          {brief.languageInfo && (
+            <span className="lang-detected-badge">
+              Input: {brief.languageInfo.detectedLanguage}
+              {brief.languageInfo.isMixed ? ' (Mixed)' : ''} &rarr; Output:{' '}
+              {brief.languageInfo.outputLanguage}
+            </span>
+          )}
         </div>
 
         <div className="toolbar-actions">
@@ -99,6 +126,7 @@ export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
       <div className="top-grid">
         <OverviewCard
           overview={brief.overview}
+          readOnly={readOnly}
           onUpdateOverview={(updated) => updateField('overview', updated)}
         />
         <ClarityScoreCard
@@ -115,6 +143,7 @@ export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
           variant="confirmed"
           items={brief.confirmedRequirements}
           supportsEvidence
+          readOnly={readOnly}
           onChangeItems={(items) => updateField('confirmedRequirements', items)}
         />
         <RequirementSection
@@ -123,6 +152,7 @@ export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
           items={brief.unclearRequirements}
           supportsEvidence
           supportsImpact
+          readOnly={readOnly}
           onChangeItems={(items) => updateField('unclearRequirements', items)}
         />
         <RequirementSection
@@ -130,8 +160,14 @@ export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
           variant="missing"
           items={brief.missingRequirements}
           supportsImpact
+          readOnly={readOnly}
           onChangeItems={(items) => updateField('missingRequirements', items)}
         />
+      </div>
+
+      <div className="bottom-grid">
+        <ContradictionsSection contradictions={brief.contradictions || []} />
+        <VagueTermsSection vagueTerms={brief.vagueTerms || []} />
       </div>
 
       <EvidenceSection evidence={brief.evidence} sourceText={brief.sourceText} />
@@ -139,10 +175,12 @@ export function ResultsDashboard({ brief, onUpdateBrief, onBackToInput }) {
       <div className="bottom-grid">
         <DeliverablesSection
           deliverables={brief.deliverables}
+          readOnly={readOnly}
           onChangeDeliverables={(items) => updateField('deliverables', items)}
         />
         <QuestionsSection
           questions={brief.questions}
+          readOnly={readOnly}
           onChangeQuestions={(items) => updateField('questions', items)}
         />
       </div>

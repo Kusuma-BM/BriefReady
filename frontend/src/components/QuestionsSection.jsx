@@ -4,7 +4,7 @@ import { formatQuestionsText } from '../utils/clipboard'
 import { CopyButton } from './CopyButton'
 import { EditIcon, PlusIcon, TrashIcon } from './Icons'
 
-export function QuestionsSection({ questions, onChangeQuestions }) {
+export function QuestionsSection({ questions, onChangeQuestions, readOnly = false }) {
   const [editingId, setEditingId] = useState(null)
   const [draftQuestion, setDraftQuestion] = useState('')
   const [draftReason, setDraftReason] = useState('')
@@ -123,26 +123,28 @@ export function QuestionsSection({ questions, onChangeQuestions }) {
                 <p className="question-text">{item.question}</p>
                 {item.reason && <p className="question-reason">{item.reason}</p>}
               </div>
-              <div className="item-actions">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => startEdit(item)}
-                  aria-label={`Edit question ${index + 1}`}
-                  title="Edit"
-                >
-                  <EditIcon />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-danger"
-                  onClick={() => removeQuestion(item.id)}
-                  aria-label={`Remove question ${index + 1}`}
-                  title="Remove"
-                >
-                  <TrashIcon />
-                </button>
-              </div>
+              {!readOnly && (
+                <div className="item-actions">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => startEdit(item)}
+                    aria-label={`Edit question ${index + 1}`}
+                    title="Edit"
+                  >
+                    <EditIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-danger"
+                    onClick={() => removeQuestion(item.id)}
+                    aria-label={`Remove question ${index + 1}`}
+                    title="Remove"
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+              )}
             </div>
           )
         )}
@@ -150,7 +152,7 @@ export function QuestionsSection({ questions, onChangeQuestions }) {
         {isAdding && renderForm(saveNew, () => setIsAdding(false), 'Add Question')}
       </div>
 
-      {!isAdding && (
+      {!readOnly && !isAdding && (
         <button type="button" className="add-row-trigger" onClick={startAdd}>
           <PlusIcon />
           Add Client Question

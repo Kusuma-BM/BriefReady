@@ -5,3 +5,9 @@ httpx
 python-dotenv
 python-docx
 reportlab
+sqlalchemy
+psycopg[binary]
+alembic
+argon2-cffi
+pyjwt
+python-multipart

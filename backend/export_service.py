@@ -1,4 +1,6 @@
+from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 import re
 from xml.sax.saxutils import escape
 
@@ -11,6 +13,8 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
@@ -130,7 +134,7 @@ def _add_docx_requirement_list(doc: Document, items: list, *, is_missing: bool =
             ev_p = doc.add_paragraph()
             ev_p.paragraph_format.left_indent = Inches(0.2)
             ev_p.paragraph_format.space_before = Pt(0)
-            ev_p.paragraph_format.space_after = Pt(5)
+            ev_p.paragraph_format.space_after = Pt(2)
             lbl = ev_p.add_run("Evidence: ")
             lbl.bold = True
             lbl.font.size = Pt(9.5)
@@ -140,15 +144,36 @@ def _add_docx_requirement_list(doc: Document, items: list, *, is_missing: bool =
             val.font.size = Pt(9.5)
             val.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
+            ev_trans = getattr(item, "evidence_translation", "")
+            if ev_trans:
+                tr_p = doc.add_paragraph()
+                tr_p.paragraph_format.left_indent = Inches(0.2)
+                tr_p.paragraph_format.space_before = Pt(0)
+                tr_p.paragraph_format.space_after = Pt(5)
+                tr_lbl = tr_p.add_run("Translation: ")
+                tr_lbl.bold = True
+                tr_lbl.font.size = Pt(9.5)
+                tr_lbl.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+                tr_val = tr_p.add_run(ev_trans)
+                tr_val.font.size = Pt(9.5)
+                tr_val.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+
 
 def generate_docx_bytes(brief: ExportBriefRequest) -> bytes:
     """Render the current brief data as a formatted Word (.docx) document."""
     doc = Document()
 
     normal_style = doc.styles["Normal"]
-    normal_style.font.name = "Calibri"
+    normal_style.font.name = "Nirmala UI"
     normal_style.font.size = Pt(10.5)
     normal_style.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+    r_pr = normal_style.element.get_or_add_rPr()
+    r_fonts = r_pr.find(qn("w:rFonts"))
+    if r_fonts is None:
+        r_fonts = OxmlElement("w:rFonts")
+        r_pr.insert(0, r_fonts)
+    for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        r_fonts.set(qn(attr), "Nirmala UI")
 
     section = doc.sections[0]
     section.top_margin = Inches(0.75)
@@ -191,8 +216,15 @@ def generate_docx_bytes(brief: ExportBriefRequest) -> bytes:
 
     sub_p = doc.add_paragraph()
     sub_p.paragraph_format.space_after = Pt(10)
+    lang_suffix = ""
+    if brief.language_info:
+        lang_suffix = (
+            f"   |   Input: {brief.language_info.detected_language}"
+            f"{' (Mixed)' if brief.language_info.is_mixed else ''}"
+            f"   |   Output: {brief.language_info.output_language}"
+        )
     sub_run = sub_p.add_run(
-        f"Clarity Score: {brief.clarity_score.score}/100 ({brief.clarity_score.label})"
+        f"Clarity Score: {brief.clarity_score.score}/100 ({brief.clarity_score.label}){lang_suffix}"
     )
     sub_run.bold = True
     sub_run.font.size = Pt(10.5)
@@ -310,6 +342,110 @@ def generate_docx_bytes(brief: ExportBriefRequest) -> bytes:
                 r_run.font.size = Pt(9.5)
                 r_run.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
+    # 7. Contradictions & Conflicting Requirements
+    _add_docx_section_heading(doc, f"7. Conflicting Requirements ({len(brief.contradictions)})")
+    if not brief.contradictions:
+        _add_docx_empty_note(doc, "No conflicting requirements detected in this request.")
+    else:
+        for idx, con in enumerate(brief.contradictions, start=1):
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(4)
+            p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.keep_with_next = True
+            t_run = p.add_run(f"{idx}. {con.summary}")
+            t_run.bold = True
+            t_run.font.size = Pt(10.5)
+            t_run.font.color.rgb = RGBColor(0xBE, 0x12, 0x3C)
+
+            d_p = doc.add_paragraph()
+            d_p.paragraph_format.left_indent = Inches(0.2)
+            d_p.paragraph_format.space_before = Pt(0)
+            d_p.paragraph_format.space_after = Pt(2)
+            d_run = d_p.add_run(con.details)
+            d_run.font.size = Pt(10)
+
+            for p_idx, phrase in enumerate(con.source_phrases, start=1):
+                sp_p = doc.add_paragraph()
+                sp_p.paragraph_format.left_indent = Inches(0.2)
+                sp_p.paragraph_format.space_before = Pt(0)
+                sp_p.paragraph_format.space_after = Pt(1)
+                lbl = sp_p.add_run(f"Statement {p_idx}: ")
+                lbl.bold = True
+                lbl.font.size = Pt(9.5)
+                lbl.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+                val = sp_p.add_run(f'"{phrase}"')
+                val.italic = True
+                val.font.size = Pt(9.5)
+                val.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+
+            if con.clarification_question:
+                cq_p = doc.add_paragraph()
+                cq_p.paragraph_format.left_indent = Inches(0.2)
+                cq_p.paragraph_format.space_before = Pt(1)
+                cq_p.paragraph_format.space_after = Pt(4)
+                cq_lbl = cq_p.add_run("Ask client: ")
+                cq_lbl.bold = True
+                cq_lbl.font.size = Pt(9.5)
+                cq_lbl.font.color.rgb = RGBColor(0x3B, 0x5B, 0xDB)
+                cq_val = cq_p.add_run(con.clarification_question)
+                cq_val.font.size = Pt(9.5)
+
+    # 8. Vague Terms & Scope Risks
+    _add_docx_section_heading(doc, f"8. Vague Terms & Scope Risks ({len(brief.vague_terms)})")
+    if not brief.vague_terms:
+        _add_docx_empty_note(doc, "No risky vague expressions flagged in this request.")
+    else:
+        for idx, vt in enumerate(brief.vague_terms, start=1):
+            cat_label = vt.category.replace("_", " ").title()
+            risk_label = f"{vt.risk_level.upper()} RISK"
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(4)
+            p.paragraph_format.space_after = Pt(2)
+            p.paragraph_format.keep_with_next = True
+            t_run = p.add_run(f'{idx}. "{vt.term}"  [{risk_label} | {cat_label}]')
+            t_run.bold = True
+            t_run.font.size = Pt(10.5)
+            t_run.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
+
+            sp_p = doc.add_paragraph()
+            sp_p.paragraph_format.left_indent = Inches(0.2)
+            sp_p.paragraph_format.space_before = Pt(0)
+            sp_p.paragraph_format.space_after = Pt(2)
+            sp_lbl = sp_p.add_run("Source phrase: ")
+            sp_lbl.bold = True
+            sp_lbl.font.size = Pt(9.5)
+            sp_val = sp_p.add_run(f'"{vt.source_phrase}"')
+            sp_val.italic = True
+            sp_val.font.size = Pt(9.5)
+
+            r_p = doc.add_paragraph()
+            r_p.paragraph_format.left_indent = Inches(0.2)
+            r_p.paragraph_format.space_before = Pt(0)
+            r_p.paragraph_format.space_after = Pt(2)
+            r_run = r_p.add_run(f"Why risky: {vt.reason}")
+            r_run.font.size = Pt(9.5)
+
+            if vt.impact:
+                i_p = doc.add_paragraph()
+                i_p.paragraph_format.left_indent = Inches(0.2)
+                i_p.paragraph_format.space_before = Pt(0)
+                i_p.paragraph_format.space_after = Pt(2)
+                i_run = i_p.add_run(f"Possible impact: {vt.impact}")
+                i_run.font.size = Pt(9.5)
+                i_run.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+
+            if vt.clarification_question:
+                q_p = doc.add_paragraph()
+                q_p.paragraph_format.left_indent = Inches(0.2)
+                q_p.paragraph_format.space_before = Pt(0)
+                q_p.paragraph_format.space_after = Pt(4)
+                q_lbl = q_p.add_run("Ask client: ")
+                q_lbl.bold = True
+                q_lbl.font.size = Pt(9.5)
+                q_lbl.font.color.rgb = RGBColor(0x3B, 0x5B, 0xDB)
+                q_val = q_p.add_run(vt.clarification_question)
+                q_val.font.size = Pt(9.5)
+
     buffer = BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
@@ -318,6 +454,47 @@ def generate_docx_bytes(brief: ExportBriefRequest) -> bytes:
 # ---------------------------------------------------------------------------
 # PDF Generation (reportlab)
 # ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def _ensure_unicode_pdf_fonts() -> tuple[str, str]:
+    """Register Unicode fonts covering English, Kannada, Hindi, Telugu, and Tamil."""
+    nirmala_ttc = Path(r"C:\Windows\Fonts\Nirmala.ttc")
+    if nirmala_ttc.exists():
+        try:
+            pdfmetrics.registerFont(TTFont("BriefUnicode", str(nirmala_ttc), subfontIndex=0))
+            pdfmetrics.registerFont(TTFont("BriefUnicode-Bold", str(nirmala_ttc), subfontIndex=1))
+            pdfmetrics.registerFontFamily(
+                "BriefUnicode",
+                normal="BriefUnicode",
+                bold="BriefUnicode-Bold",
+                italic="BriefUnicode",
+                boldItalic="BriefUnicode-Bold",
+            )
+            return ("BriefUnicode", "BriefUnicode-Bold")
+        except Exception:
+            pass
+
+    fallback_ttfs = [
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    ]
+    for path in fallback_ttfs:
+        if path.exists():
+            try:
+                pdfmetrics.registerFont(TTFont("BriefUnicode", str(path)))
+                pdfmetrics.registerFontFamily(
+                    "BriefUnicode",
+                    normal="BriefUnicode",
+                    bold="BriefUnicode",
+                    italic="BriefUnicode",
+                    boldItalic="BriefUnicode",
+                )
+                return ("BriefUnicode", "BriefUnicode")
+            except Exception:
+                pass
+
+    return ("Helvetica", "Helvetica-Bold")
+
 
 class _NumberedCanvas(canvas.Canvas):
     """Two-pass ReportLab canvas that draws 'Page X of Y' footers on every page."""
@@ -339,8 +516,9 @@ class _NumberedCanvas(canvas.Canvas):
         super().save()
 
     def _draw_page_chrome(self, page_count: int) -> None:
+        font_regular, _ = _ensure_unicode_pdf_fonts()
         self.saveState()
-        self.setFont("Helvetica", 8.5)
+        self.setFont(font_regular, 8.5)
         self.setFillColor(colors.HexColor(MUTED_HEX))
         self.drawString(0.75 * inch, 0.48 * inch, "BriefReady Project Brief")
         self.drawRightString(
@@ -357,13 +535,14 @@ def _safe(text: str | None) -> str:
 
 def _build_pdf_styles() -> dict[str, ParagraphStyle]:
     base = getSampleStyleSheet()
+    font_regular, font_bold = _ensure_unicode_pdf_fonts()
     return {
         "title": ParagraphStyle(
             "BriefTitle",
             parent=base["Title"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=20,
-            leading=24,
+            leading=25,
             textColor=colors.HexColor(INK_HEX),
             spaceAfter=4,
             alignment=0,
@@ -371,7 +550,7 @@ def _build_pdf_styles() -> dict[str, ParagraphStyle]:
         "subtitle": ParagraphStyle(
             "BriefSubtitle",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=10.5,
             leading=14,
             textColor=colors.HexColor(ACCENT_HEX),
@@ -380,9 +559,9 @@ def _build_pdf_styles() -> dict[str, ParagraphStyle]:
         "section": ParagraphStyle(
             "BriefSection",
             parent=base["Heading2"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=12.5,
-            leading=16,
+            leading=17,
             textColor=colors.HexColor(ACCENT_HEX),
             spaceBefore=12,
             spaceAfter=4,
@@ -391,9 +570,9 @@ def _build_pdf_styles() -> dict[str, ParagraphStyle]:
         "item_title": ParagraphStyle(
             "BriefItemTitle",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=10.5,
-            leading=14,
+            leading=14.5,
             textColor=colors.HexColor(INK_HEX),
             spaceBefore=4,
             spaceAfter=2,
@@ -402,9 +581,9 @@ def _build_pdf_styles() -> dict[str, ParagraphStyle]:
         "body": ParagraphStyle(
             "BriefBody",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=10,
-            leading=14,
+            leading=14.5,
             textColor=colors.HexColor("#334155"),
             leftIndent=12,
             spaceAfter=2,
@@ -412,9 +591,9 @@ def _build_pdf_styles() -> dict[str, ParagraphStyle]:
         "meta": ParagraphStyle(
             "BriefMeta",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=9.5,
-            leading=13,
+            leading=13.5,
             textColor=colors.HexColor(SLATE_HEX),
             leftIndent=12,
             spaceAfter=2,
@@ -422,36 +601,36 @@ def _build_pdf_styles() -> dict[str, ParagraphStyle]:
         "evidence": ParagraphStyle(
             "BriefEvidence",
             parent=base["Normal"],
-            fontName="Helvetica-Oblique",
+            fontName=font_regular,
             fontSize=9.5,
-            leading=13,
+            leading=13.5,
             textColor=colors.HexColor(SLATE_HEX),
             leftIndent=12,
-            spaceAfter=5,
+            spaceAfter=4,
         ),
         "empty": ParagraphStyle(
             "BriefEmpty",
             parent=base["Normal"],
-            fontName="Helvetica-Oblique",
+            fontName=font_regular,
             fontSize=9.5,
-            leading=13,
+            leading=13.5,
             textColor=colors.HexColor(MUTED_HEX),
             spaceAfter=6,
         ),
         "table_label": ParagraphStyle(
             "BriefTableLabel",
             parent=base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=9.5,
-            leading=13,
+            leading=13.5,
             textColor=colors.HexColor(SLATE_HEX),
         ),
         "table_val": ParagraphStyle(
             "BriefTableVal",
             parent=base["Normal"],
-            fontName="Helvetica",
+            fontName=font_regular,
             fontSize=9.5,
-            leading=13,
+            leading=13.5,
             textColor=colors.HexColor(INK_HEX),
         ),
     }
@@ -497,6 +676,14 @@ def _append_pdf_requirements(
                     styles["evidence"],
                 )
             )
+            ev_trans = getattr(item, "evidence_translation", "")
+            if ev_trans:
+                story.append(
+                    Paragraph(
+                        f"<b>Translation:</b> {_safe(ev_trans)}",
+                        styles["meta"],
+                    )
+                )
 
 
 def generate_pdf_bytes(brief: ExportBriefRequest) -> bytes:
@@ -515,9 +702,16 @@ def generate_pdf_bytes(brief: ExportBriefRequest) -> bytes:
     story: list = []
 
     story.append(Paragraph(_safe(brief.project_overview.project_title or "Project Brief"), styles["title"]))
+    lang_suffix = ""
+    if brief.language_info:
+        lang_suffix = (
+            f"  |  Input: {_safe(brief.language_info.detected_language)}"
+            f"{' (Mixed)' if brief.language_info.is_mixed else ''}"
+            f"  |  Output: {_safe(brief.language_info.output_language)}"
+        )
     story.append(
         Paragraph(
-            f"Clarity Score: {brief.clarity_score.score}/100 ({_safe(brief.clarity_score.label)})",
+            f"Clarity Score: {brief.clarity_score.score}/100 ({_safe(brief.clarity_score.label)}){lang_suffix}",
             styles["subtitle"],
         )
     )
@@ -606,6 +800,62 @@ def generate_pdf_bytes(brief: ExportBriefRequest) -> bytes:
             )
             if q.reason:
                 story.append(Paragraph(f"<b>Why it matters:</b> {_safe(q.reason)}", styles["meta"]))
+
+    # 7. Contradictions & Conflicting Requirements
+    _append_pdf_section(story, styles, f"7. Conflicting Requirements ({len(brief.contradictions)})")
+    if not brief.contradictions:
+        story.append(Paragraph("No conflicting requirements detected in this request.", styles["empty"]))
+    else:
+        for idx, con in enumerate(brief.contradictions, start=1):
+            story.append(
+                Paragraph(
+                    f'{idx}. <font color="#BE123C">{_safe(con.summary)}</font>',
+                    styles["item_title"],
+                )
+            )
+            story.append(Paragraph(_safe(con.details), styles["body"]))
+            for p_idx, phrase in enumerate(con.source_phrases, start=1):
+                story.append(
+                    Paragraph(
+                        f'<b>Statement {p_idx}:</b> "{_safe(phrase)}"',
+                        styles["evidence"],
+                    )
+                )
+            if con.clarification_question:
+                story.append(
+                    Paragraph(
+                        f'<font color="{ACCENT_HEX}"><b>Ask client:</b></font> {_safe(con.clarification_question)}',
+                        styles["meta"],
+                    )
+                )
+
+    # 8. Vague Terms & Scope Risks
+    _append_pdf_section(story, styles, f"8. Vague Terms & Scope Risks ({len(brief.vague_terms)})")
+    if not brief.vague_terms:
+        story.append(Paragraph("No risky vague expressions flagged in this request.", styles["empty"]))
+    else:
+        for idx, vt in enumerate(brief.vague_terms, start=1):
+            cat_label = vt.category.replace("_", " ").title()
+            risk_label = f"{vt.risk_level.upper()} RISK"
+            story.append(
+                Paragraph(
+                    f'{idx}. <font color="#B45309">"{_safe(vt.term)}"</font> [{_safe(risk_label)} | {_safe(cat_label)}]',
+                    styles["item_title"],
+                )
+            )
+            story.append(
+                Paragraph(f'<b>Source phrase:</b> "{_safe(vt.source_phrase)}"', styles["evidence"])
+            )
+            story.append(Paragraph(f"<b>Why risky:</b> {_safe(vt.reason)}", styles["body"]))
+            if vt.impact:
+                story.append(Paragraph(f"<b>Possible impact:</b> {_safe(vt.impact)}", styles["meta"]))
+            if vt.clarification_question:
+                story.append(
+                    Paragraph(
+                        f'<font color="{ACCENT_HEX}"><b>Ask client:</b></font> {_safe(vt.clarification_question)}',
+                        styles["meta"],
+                    )
+                )
 
     doc.build(story, canvasmaker=_NumberedCanvas)
     return buffer.getvalue()

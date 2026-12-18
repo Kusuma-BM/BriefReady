@@ -4,7 +4,7 @@ import { formatDeliverablesText } from '../utils/clipboard'
 import { CopyButton } from './CopyButton'
 import { EditIcon, PlusIcon, TrashIcon } from './Icons'
 
-export function DeliverablesSection({ deliverables, onChangeDeliverables }) {
+export function DeliverablesSection({ deliverables, onChangeDeliverables, readOnly = false }) {
   const [editingId, setEditingId] = useState(null)
   const [draftTitle, setDraftTitle] = useState('')
   const [draftOwner, setDraftOwner] = useState('')
@@ -140,7 +140,8 @@ export function DeliverablesSection({ deliverables, onChangeDeliverables }) {
                   type="checkbox"
                   className="checklist-checkbox"
                   checked={item.completed}
-                  onChange={() => toggleDeliverable(item.id)}
+                  disabled={readOnly}
+                  onChange={() => !readOnly && toggleDeliverable(item.id)}
                 />
                 <span className={`checklist-text ${item.completed ? 'is-checked' : ''}`}>
                   {item.title}
@@ -148,26 +149,28 @@ export function DeliverablesSection({ deliverables, onChangeDeliverables }) {
                 </span>
               </label>
 
-              <div className="item-actions">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => startEdit(item)}
-                  aria-label={`Edit ${item.title}`}
-                  title="Edit"
-                >
-                  <EditIcon />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-danger"
-                  onClick={() => removeDeliverable(item.id)}
-                  aria-label={`Remove ${item.title}`}
-                  title="Remove"
-                >
-                  <TrashIcon />
-                </button>
-              </div>
+              {!readOnly && (
+                <div className="item-actions">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => startEdit(item)}
+                    aria-label={`Edit ${item.title}`}
+                    title="Edit"
+                  >
+                    <EditIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-danger"
+                    onClick={() => removeDeliverable(item.id)}
+                    aria-label={`Remove ${item.title}`}
+                    title="Remove"
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+              )}
             </div>
           )
         )}
@@ -175,7 +178,7 @@ export function DeliverablesSection({ deliverables, onChangeDeliverables }) {
         {isAdding && renderForm(saveNew, () => setIsAdding(false), 'Add Deliverable')}
       </div>
 
-      {!isAdding && (
+      {!readOnly && !isAdding && (
         <button type="button" className="add-row-trigger" onClick={startAdd}>
           <PlusIcon />
           Add Deliverable

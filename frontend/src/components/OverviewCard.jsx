@@ -3,7 +3,7 @@ import { formatOverviewText } from '../utils/clipboard'
 import { CopyButton } from './CopyButton'
 import { EditIcon } from './Icons'
 
-export function OverviewCard({ overview, onUpdateOverview }) {
+export function OverviewCard({ overview, onUpdateOverview, readOnly = false }) {
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState(overview)
 
@@ -33,7 +33,7 @@ export function OverviewCard({ overview, onUpdateOverview }) {
           </h2>
         </div>
         <div className="card-actions">
-          {!isEditing && (
+          {!readOnly && !isEditing && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={handleStartEdit}>
               <EditIcon />
               Edit

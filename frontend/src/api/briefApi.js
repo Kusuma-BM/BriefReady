@@ -1,6 +1,33 @@
 import { buildEvidenceList } from '../utils/briefHelpers.js'
 
 const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8000'
+const AUTH_TOKEN_STORAGE_KEY = 'briefready_access_token'
+
+export function getStoredAuthToken() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return ''
+    return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setStoredAuthToken(token) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    if (token) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token)
+    } else {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearStoredAuthToken() {
+  setStoredAuthToken('')
+}
 
 export function getApiBaseUrl() {
   const configured =
@@ -8,6 +35,21 @@ export function getApiBaseUrl() {
       ? import.meta.env.VITE_API_BASE_URL
       : ''
   return (configured || DEFAULT_API_BASE_URL).trim().replace(/\/+$/, '')
+}
+
+function buildAuthHeaders(extraHeaders = {}) {
+  const token = getStoredAuthToken()
+  return {
+    ...extraHeaders,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  }
+}
+
+export class UnauthorizedError extends Error {
+  constructor(message = 'Your session has expired. Please sign in again.') {
+    super(message)
+    this.name = 'UnauthorizedError'
+  }
 }
 
 function extractApiErrorMessage(payload, status) {
@@ -28,7 +70,131 @@ function extractApiErrorMessage(payload, status) {
       return payload.detail
     }
   }
-  return `Analysis request failed (HTTP ${status}).`
+  return `Request failed (HTTP ${status}).`
+}
+
+export async function registerUser({ name, email, password, role }) {
+  const baseUrl = getApiBaseUrl()
+  let response
+  try {
+    response = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email, password, role }),
+    })
+  } catch {
+    throw new Error(`Unable to reach the BriefReady backend at ${baseUrl}.`)
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (!response.ok) {
+    throw new Error(extractApiErrorMessage(payload, response.status))
+  }
+
+  if (payload?.access_token) {
+    setStoredAuthToken(payload.access_token)
+  }
+  return payload
+}
+
+export async function loginUser({ email, password }) {
+  const baseUrl = getApiBaseUrl()
+  let response
+  try {
+    response = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    })
+  } catch {
+    throw new Error(`Unable to reach the BriefReady backend at ${baseUrl}.`)
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (!response.ok) {
+    throw new Error(extractApiErrorMessage(payload, response.status))
+  }
+
+  if (payload?.access_token) {
+    setStoredAuthToken(payload.access_token)
+  }
+  return payload
+}
+
+export async function fetchCurrentUser() {
+  const token = getStoredAuthToken()
+  if (!token) {
+    throw new UnauthorizedError('No active session.')
+  }
+
+  const baseUrl = getApiBaseUrl()
+  let response
+  try {
+    response = await fetch(`${baseUrl}/api/auth/me`, {
+      method: 'GET',
+      headers: buildAuthHeaders(),
+    })
+  } catch {
+    throw new Error(`Unable to reach the BriefReady backend at ${baseUrl}.`)
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (response.status === 401) {
+    clearStoredAuthToken()
+    throw new UnauthorizedError(extractApiErrorMessage(payload, response.status))
+  }
+  if (!response.ok) {
+    throw new Error(extractApiErrorMessage(payload, response.status))
+  }
+  return payload
+}
+
+export async function fetchRoleWorkspace(role) {
+  const baseUrl = getApiBaseUrl()
+  const segment = role === 'developer' ? 'developer' : 'customer'
+  let response
+  try {
+    response = await fetch(`${baseUrl}/api/${segment}/workspace`, {
+      method: 'GET',
+      headers: buildAuthHeaders(),
+    })
+  } catch {
+    throw new Error(`Unable to reach the BriefReady backend at ${baseUrl}.`)
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (response.status === 401) {
+    clearStoredAuthToken()
+    throw new UnauthorizedError(extractApiErrorMessage(payload, response.status))
+  }
+  if (!response.ok) {
+    throw new Error(extractApiErrorMessage(payload, response.status))
+  }
+  return payload
 }
 
 export function mapAnalyzeResponse(data, sourceText) {
@@ -41,6 +207,7 @@ export function mapAnalyzeResponse(data, sourceText) {
     title: item.title,
     description: item.description,
     evidence: item.evidence ?? '',
+    evidenceTranslation: item.evidence_translation ?? '',
   }))
 
   const unclearRequirements = (data.unclear_requirements || []).map((item) => ({
@@ -49,6 +216,7 @@ export function mapAnalyzeResponse(data, sourceText) {
     description: item.description,
     impact: item.impact ?? '',
     evidence: item.evidence ?? '',
+    evidenceTranslation: item.evidence_translation ?? '',
   }))
 
   const missingRequirements = (data.missing_requirements || []).map((item) => ({
@@ -74,19 +242,32 @@ export function mapAnalyzeResponse(data, sourceText) {
     priority: item.priority ?? 'medium',
   }))
 
-  const vagueTerms = (data.vague_terms || []).map((item) => ({
+  const vagueTerms = (data.vague_terms || []).map((item, index) => ({
+    id: `vague-${index + 1}`,
     term: item.term,
     sourcePhrase: item.source_phrase,
+    category: item.category ?? 'unclear_functionality',
+    riskLevel: item.risk_level ?? 'medium',
     reason: item.reason,
+    impact: item.impact ?? '',
+    clarificationQuestion: item.clarification_question ?? '',
   }))
 
-  const contradictions = (data.contradictions || []).map((item) => ({
+  const contradictions = (data.contradictions || []).map((item, index) => ({
+    id: `con-${index + 1}`,
     summary: item.summary,
     details: item.details,
     sourcePhrases: item.source_phrases || [],
+    clarificationQuestion: item.clarification_question ?? '',
   }))
 
   return {
+    languageInfo: {
+      detectedLanguage: data.language_info?.detected_language || 'English',
+      outputLanguage: data.language_info?.output_language || 'English',
+      isMixed: Boolean(data.language_info?.is_mixed),
+      languagesDetected: data.language_info?.languages_detected || ['English'],
+    },
     overview: {
       projectTitle: data.project_overview.project_title,
       clientContext: data.project_overview.client_context,
@@ -115,7 +296,7 @@ export function mapAnalyzeResponse(data, sourceText) {
  * Send client_request to FastAPI POST /api/analyze and map the structured response.
  * Throws descriptive errors on network or HTTP failures without any mock fallback.
  */
-export async function analyzeRequestWithApi(clientRequest) {
+export async function analyzeRequestWithApi(clientRequest, outputLanguage = 'auto', signal) {
   const baseUrl = getApiBaseUrl()
   const endpoint = `${baseUrl}/api/analyze`
 
@@ -123,12 +304,19 @@ export async function analyzeRequestWithApi(clientRequest) {
   try {
     response = await fetch(endpoint, {
       method: 'POST',
-      headers: {
+      headers: buildAuthHeaders({
         'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ client_request: clientRequest }),
+      }),
+      body: JSON.stringify({
+        client_request: clientRequest,
+        output_language: outputLanguage || 'auto',
+      }),
+      signal,
     })
-  } catch {
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw err
+    }
     throw new Error(
       `Unable to reach the BriefReady backend at ${baseUrl}. Make sure the FastAPI server is running.`
     )
@@ -139,6 +327,11 @@ export async function analyzeRequestWithApi(clientRequest) {
     payload = await response.json()
   } catch {
     payload = null
+  }
+
+  if (response.status === 401) {
+    clearStoredAuthToken()
+    throw new UnauthorizedError(extractApiErrorMessage(payload, response.status))
   }
 
   if (!response.ok) {
@@ -165,6 +358,14 @@ function extractFilenameFromHeader(contentDisposition, fallbackTitle, extension)
 
 export function mapBriefToExportPayload(brief) {
   return {
+    language_info: brief.languageInfo
+      ? {
+          detected_language: brief.languageInfo.detectedLanguage || 'English',
+          output_language: brief.languageInfo.outputLanguage || 'English',
+          is_mixed: Boolean(brief.languageInfo.isMixed),
+          languages_detected: brief.languageInfo.languagesDetected || ['English'],
+        }
+      : null,
     project_overview: {
       project_title: brief.overview?.projectTitle || 'Project Brief',
       client_context: brief.overview?.clientContext || 'Not specified',
@@ -176,6 +377,7 @@ export function mapBriefToExportPayload(brief) {
       title: item.title || '',
       description: item.description || '',
       evidence: item.evidence ?? '',
+      evidence_translation: item.evidenceTranslation || '',
     })),
     unclear_requirements: (brief.unclearRequirements || []).map((item) => ({
       id: item.id || '',
@@ -183,6 +385,7 @@ export function mapBriefToExportPayload(brief) {
       description: item.description || '',
       impact: item.impact || '',
       evidence: item.evidence ?? '',
+      evidence_translation: item.evidenceTranslation || '',
     })),
     missing_requirements: (brief.missingRequirements || []).map((item) => ({
       id: item.id || '',
@@ -209,6 +412,21 @@ export function mapBriefToExportPayload(brief) {
       label: brief.clarityScore?.label || 'Not rated',
       note: brief.clarityScore?.note || '',
     },
+    vague_terms: (brief.vagueTerms || []).map((item) => ({
+      term: item.term || '',
+      source_phrase: item.sourcePhrase || '',
+      category: item.category || 'unclear_functionality',
+      risk_level: item.riskLevel || 'medium',
+      reason: item.reason || '',
+      impact: item.impact || '',
+      clarification_question: item.clarificationQuestion || '',
+    })),
+    contradictions: (brief.contradictions || []).map((item) => ({
+      summary: item.summary || '',
+      details: item.details || '',
+      source_phrases: item.sourcePhrases || [],
+      clarification_question: item.clarificationQuestion || '',
+    })),
   }
 }
 
@@ -228,15 +446,20 @@ export async function downloadBriefFile(brief, format) {
   try {
     response = await fetch(endpoint, {
       method: 'POST',
-      headers: {
+      headers: buildAuthHeaders({
         'Content-Type': 'application/json',
-      },
+      }),
       body: JSON.stringify(exportPayload),
     })
   } catch {
     throw new Error(
       `Unable to reach the BriefReady backend at ${baseUrl}. Make sure the FastAPI server is running.`
     )
+  }
+
+  if (response.status === 401) {
+    clearStoredAuthToken()
+    throw new UnauthorizedError('Your session has expired. Please sign in again.')
   }
 
   if (!response.ok) {
@@ -270,4 +493,185 @@ export async function downloadBriefFile(brief, format) {
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
 
   return filename
+}
+
+async function requestJson(path, options = {}) {
+  const baseUrl = getApiBaseUrl()
+  const { method = 'GET', body, headers = {}, signal } = options
+
+  let response
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: buildAuthHeaders({
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...headers,
+      }),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal,
+    })
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw err
+    }
+    throw new Error(
+      `Unable to reach the BriefReady backend at ${baseUrl}. Make sure the FastAPI server is running.`
+    )
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (response.status === 401) {
+    clearStoredAuthToken()
+    throw new UnauthorizedError(extractApiErrorMessage(payload, response.status))
+  }
+
+  if (!response.ok) {
+    throw new Error(extractApiErrorMessage(payload, response.status))
+  }
+
+  return payload
+}
+
+export async function fetchMyProjects() {
+  return requestJson('/api/projects')
+}
+
+export async function fetchAvailableProjects() {
+  return requestJson('/api/projects/available')
+}
+
+export async function createProjectRequest({ title, description, preferredLanguage = 'auto' }) {
+  return requestJson('/api/projects', {
+    method: 'POST',
+    body: {
+      title,
+      description,
+      preferred_language: preferredLanguage || 'auto',
+    },
+  })
+}
+
+export async function acceptProjectRequest(projectId) {
+  return requestJson(`/api/projects/${projectId}/accept`, { method: 'POST' })
+}
+
+export async function fetchProjectDetail(projectId) {
+  return requestJson(`/api/projects/${projectId}`)
+}
+
+export async function runProjectAnalysis(projectId, outputLanguage = null) {
+  return requestJson(`/api/projects/${projectId}/analyze`, {
+    method: 'POST',
+    body: outputLanguage ? { output_language: outputLanguage } : {},
+  })
+}
+
+export async function sendClarificationQuestions(projectId, questions) {
+  return requestJson(`/api/projects/${projectId}/questions`, {
+    method: 'POST',
+    body: {
+      questions: questions.map((q) => ({
+        question_text: q.question_text,
+        reason: q.reason || '',
+        priority: q.priority || 'medium',
+      })),
+    },
+  })
+}
+
+export async function submitQuestionAnswers(projectId, answers) {
+  return requestJson(`/api/projects/${projectId}/questions/answers`, {
+    method: 'POST',
+    body: { answers },
+  })
+}
+
+export async function saveProjectBrief(projectId, brief, finalize = false) {
+  return requestJson(`/api/projects/${projectId}/brief`, {
+    method: 'PUT',
+    body: {
+      brief_data: mapBriefToExportPayload(brief),
+      finalize: Boolean(finalize),
+    },
+  })
+}
+
+export async function reviewProjectBrief(projectId, { decision, comment = '' }) {
+  return requestJson(`/api/projects/${projectId}/brief/review`, {
+    method: 'POST',
+    body: { decision, comment },
+  })
+}
+
+export async function updateProjectStatus(projectId, status) {
+  return requestJson(`/api/projects/${projectId}/status`, {
+    method: 'PATCH',
+    body: { status },
+  })
+}
+
+export async function submitProjectDelivery(
+  projectId,
+  { title, message, githubUrl = '', liveUrl = '', files = [] }
+) {
+  const baseUrl = getApiBaseUrl()
+  const formData = new FormData()
+  formData.append('title', title)
+  formData.append('message', message)
+  if (githubUrl && githubUrl.trim()) {
+    formData.append('github_url', githubUrl.trim())
+  }
+  if (liveUrl && liveUrl.trim()) {
+    formData.append('live_url', liveUrl.trim())
+  }
+  for (const file of files) {
+    formData.append('files', file)
+  }
+
+  let response
+  try {
+    response = await fetch(`${baseUrl}/api/projects/${projectId}/deliveries`, {
+      method: 'POST',
+      headers: buildAuthHeaders(),
+      body: formData,
+    })
+  } catch {
+    throw new Error(
+      `Unable to reach the BriefReady backend at ${baseUrl}. Make sure the FastAPI server is running.`
+    )
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (response.status === 401) {
+    clearStoredAuthToken()
+    throw new UnauthorizedError(extractApiErrorMessage(payload, response.status))
+  }
+  if (!response.ok) {
+    throw new Error(extractApiErrorMessage(payload, response.status))
+  }
+
+  return payload
+}
+
+export async function reviewProjectDelivery(projectId, deliveryId, { decision, comment = '' }) {
+  return requestJson(`/api/projects/${projectId}/deliveries/${deliveryId}/review`, {
+    method: 'POST',
+    body: { decision, comment },
+  })
+}
+
+export async function fetchDeliveryFileDownloadUrl(projectId, deliveryId, fileId) {
+  return requestJson(`/api/projects/${projectId}/deliveries/${deliveryId}/files/${fileId}/download`)
 }

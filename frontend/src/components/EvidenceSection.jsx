@@ -27,7 +27,15 @@ export function EvidenceSection({ evidence, sourceText }) {
         <div className="evidence-grid">
           {evidence.map((entry) => (
             <div key={entry.id} className="evidence-card">
-              <div className="evidence-phrase">&ldquo;{entry.phrase}&rdquo;</div>
+              <div className="evidence-phrase">
+                <div>&ldquo;{entry.phrase}&rdquo;</div>
+                {entry.translation && (
+                  <div className="evidence-translation">
+                    <span className="evidence-translation-label">Translation:</span>{' '}
+                    {entry.translation}
+                  </div>
+                )}
+              </div>
               <div className="evidence-footer">
                 <span>Mapped to: <strong>{entry.interpretation}</strong></span>
                 <span

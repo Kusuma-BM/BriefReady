@@ -6,6 +6,7 @@ import httpx
 from pydantic import ValidationError
 
 from config import Settings, get_settings
+from language_utils import DetectedLanguageInfo, detect_input_language
 from schemas import (
     AnalyzeResponse,
     ClarityScore,
@@ -13,6 +14,7 @@ from schemas import (
     ConfirmedRequirement,
     Contradiction,
     DeliverableItem,
+    LanguageInfo,
     MissingRequirement,
     ProjectOverview,
     UnclearRequirement,
@@ -36,16 +38,24 @@ class AIServiceError(Exception):
     """Raised when Adaption Labs returns an API error or invalid structured output."""
 
 
-SYSTEM_INSTRUCTIONS = """You are BriefReady, a product scoping analyst for freelancers.
-Return ONE raw JSON object matching the schema (no preamble or markdown). Keep every description, impact, and reason to 1 short sentence; keep 3-5 items per list (5-7 for `client_questions`).
+SYSTEM_INSTRUCTIONS = """You are BriefReady, a concise multilingual scoping analyst for English, Kannada, Hindi, Telugu, and Tamil (including mixed-language requests).
+Return ONE compact raw JSON object matching the schema (no preamble/markdown). Keep every description, impact, and reason concise (1 short sentence <= 15 words). Limit each list to 3-4 high-signal items (up to 5 for `client_questions`), except include ALL genuine contradictions.
 
-Rules:
-1. `confirmed_requirements`: Only capabilities/constraints explicitly stated by the client. NEVER infer authentication/login, accounts, admin dashboards, responsive web support, tech stacks, or deadlines. ("mobile application" != "responsive web"; "browse" != "login"). Include exact verbatim `evidence`.
-2. `unclear_requirements`: Capture subjective/vague phrases (e.g., "simple and attractive design", "as soon as possible"), undefined behavior, and ambiguous scope. Include exact verbatim `evidence`, what is undefined, and the engineering/design `impact`.
-3. `missing_requirements`: Critical project/domain gaps NOT mentioned (e.g., iOS vs Android, who manages restaurant menus/orders, delivery tracking source, payment processor/fees/refunds). Avoid generic filler like "stakeholder approval" or "success metrics" unless directly relevant. Always set `"status": "not_specified"` and `"evidence": null`.
-4. `deliverables_checklist`: Concrete deliverables built ONLY from explicitly requested features (no unstated login/admin modules). `completed: false`.
-5. `client_questions`: Deep, domain-specific questions tied to unclear/missing gaps (covering only relevant areas: user roles, workflows, feature behavior, business rules, technical constraints, integrations, security/payments, scope/deadlines). Sort blocking `"high"` questions first; no duplicates.
-6. `project_overview`, `vague_terms`, `contradictions`, `clarity_score`: Use `"Not specified"` for `target_timeline` if no concrete date is given; ground `vague_terms` and `contradictions` (`[]` if none) verbatim."""
+Multilingual & Evidence Rules:
+- Analyze the request directly in its original language(s) without losing context.
+- Write all generated text in `Required Output Language`.
+- Copy `evidence`, `vague_terms.source_phrase`, and `contradictions.source_phrases` VERBATIM from `[Original Client Request]` in the original script.
+- Set `evidence_translation` to a faithful translation of `evidence` ONLY when `evidence` is in a different language than `Required Output Language`; otherwise set `evidence_translation` to `""`.
+- Preserve names, numbers, dates, currency values, and technical terms exactly. If uncertain about a phrase, mark it in `unclear_requirements` instead of guessing.
+
+Section Rules:
+1. `confirmed_requirements`: Only capabilities explicitly stated. NEVER infer login/auth, accounts, admin panels, responsive web support, tech stacks, or deadlines.
+2. `unclear_requirements`: Subjective/vague requirements, undefined behaviors, or ambiguous scope with exact `evidence` and `impact`.
+3. `missing_requirements`: Critical project/domain gaps NOT mentioned (no generic filler unless relevant). Always `"status": "not_specified"` and `"evidence": null`.
+4. `deliverables_checklist`: Concrete deliverables ONLY for explicitly requested features (`completed: false`).
+5. `client_questions`: Specific, prioritized (`high`/`medium`/`low`) questions tied to unclear/missing gaps; no duplicates.
+6. `contradictions`: Genuine logical impossibilities ONLY (e.g., offline-only vs active internet required, no registration vs mandatory login; NEVER treat normal tension like "simple" + "all features" or ordinary missing info as a contradiction). Provide 2+ exact `source_phrases`, `summary`, `details`, `clarification_question`, or `[]` if none exist.
+7. `vague_terms`: Only open-ended/ambiguous phrases causing real scope, timeline, or quality risk (e.g., "modern", "simple", "user-friendly", "ASAP", "unlimited revisions", "all necessary features", "excellent performance", "strong security"). Return `[]` if none exist; NEVER flag concrete specs like exact counts ("4 photos"), named pages, provided content, or calendar dates ("July 10"). Include `term`, exact `source_phrase`, `category` (`unclear_functionality`/`timeline_risk`/`scope_expansion`/`quality_expectations`), `risk_level` (`high`/`medium`/`low`), `reason`, `impact`, and `clarification_question`."""
 
 HEDGING_PATTERN = re.compile(
     r"\b(maybe|might|possibly|perhaps|somehow|later|if possible|probably|not sure|haven't decided|undecided|tbd|or\b|vs\.?|asap|soon|etc\.?)\b",
@@ -86,11 +96,12 @@ def _build_strict_response_schema() -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["title", "description", "evidence"],
+                    "required": ["title", "description", "evidence", "evidence_translation"],
                     "properties": {
                         "title": {"type": "string"},
                         "description": {"type": "string"},
                         "evidence": {"type": "string"},
+                        "evidence_translation": {"type": "string"},
                     },
                 },
             },
@@ -99,12 +110,13 @@ def _build_strict_response_schema() -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["title", "description", "impact", "evidence"],
+                    "required": ["title", "description", "impact", "evidence", "evidence_translation"],
                     "properties": {
                         "title": {"type": "string"},
                         "description": {"type": "string"},
                         "impact": {"type": "string"},
                         "evidence": {"type": "string"},
+                        "evidence_translation": {"type": "string"},
                     },
                 },
             },
@@ -164,11 +176,34 @@ def _build_strict_response_schema() -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["term", "source_phrase", "reason"],
+                    "required": [
+                        "term",
+                        "source_phrase",
+                        "category",
+                        "risk_level",
+                        "reason",
+                        "impact",
+                        "clarification_question",
+                    ],
                     "properties": {
                         "term": {"type": "string"},
                         "source_phrase": {"type": "string"},
+                        "category": {
+                            "type": "string",
+                            "enum": [
+                                "unclear_functionality",
+                                "timeline_risk",
+                                "scope_expansion",
+                                "quality_expectations",
+                            ],
+                        },
+                        "risk_level": {
+                            "type": "string",
+                            "enum": ["high", "medium", "low"],
+                        },
                         "reason": {"type": "string"},
+                        "impact": {"type": "string"},
+                        "clarification_question": {"type": "string"},
                     },
                 },
             },
@@ -177,7 +212,12 @@ def _build_strict_response_schema() -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["summary", "details", "source_phrases"],
+                    "required": [
+                        "summary",
+                        "details",
+                        "source_phrases",
+                        "clarification_question",
+                    ],
                     "properties": {
                         "summary": {"type": "string"},
                         "details": {"type": "string"},
@@ -185,6 +225,7 @@ def _build_strict_response_schema() -> dict[str, Any]:
                             "type": "array",
                             "items": {"type": "string"},
                         },
+                        "clarification_question": {"type": "string"},
                     },
                 },
             },
@@ -203,6 +244,22 @@ def _snap_to_verbatim_phrase(candidate: str, source_text: str) -> str | None:
     if idx != -1:
         return source_text[idx : idx + len(cleaned)]
 
+    # ZWNJ/ZWJ-tolerant exact slice match for Indic scripts (e.g., ವೆಬ್‌ಸೈಟ್ vs ವೆಬ್ಸೈಟ್)
+    norm_chars: list[str] = []
+    norm_to_orig: list[int] = []
+    for orig_idx, ch in enumerate(source_text):
+        if ch not in ("\u200c", "\u200d"):
+            norm_chars.append(ch.lower())
+            norm_to_orig.append(orig_idx)
+    norm_source = "".join(norm_chars)
+    norm_cleaned = re.sub(r"[\u200c\u200d]", "", cleaned.lower())
+    if norm_cleaned:
+        n_idx = norm_source.find(norm_cleaned)
+        if n_idx != -1:
+            start_orig = norm_to_orig[n_idx]
+            end_orig = norm_to_orig[n_idx + len(norm_cleaned) - 1] + 1
+            return source_text[start_orig:end_orig]
+
     # Whitespace-normalized regex match to preserve exact original characters
     tokens = re.findall(r"\S+", cleaned)
     if not tokens:
@@ -213,16 +270,29 @@ def _snap_to_verbatim_phrase(candidate: str, source_text: str) -> str | None:
         return match.group(0)
 
     # Word-token overlap fallback: locate the sentence in source_text sharing strong keyword overlap
-    candidate_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", cleaned)]
+    candidate_words = [
+        w.lower()
+        for w in re.findall(
+            r"[A-Za-z0-9\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF]{2,}",
+            cleaned,
+        )
+        if len(w) >= 3 or ord(w[0]) > 127
+    ]
     if not candidate_words:
         return None
 
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", source_text) if s.strip()]
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+|\n+", source_text) if s.strip()]
     best_sentence = None
     best_hits = 0
     for sentence in sentences:
         sentence_lower = sentence.lower()
-        hits = sum(1 for w in set(candidate_words) if re.search(rf"\b{re.escape(w)}\b", sentence_lower))
+        hits = 0
+        for w in set(candidate_words):
+            if ord(w[0]) <= 127:
+                if re.search(rf"\b{re.escape(w)}\b", sentence_lower):
+                    hits += 1
+            elif w in sentence_lower:
+                hits += 1
         if hits > best_hits:
             best_hits = hits
             best_sentence = sentence
@@ -234,7 +304,11 @@ def _snap_to_verbatim_phrase(candidate: str, source_text: str) -> str | None:
 
 
 def _normalized_key(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    return re.sub(
+        r"[^a-z0-9\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF]+",
+        " ",
+        text.lower(),
+    ).strip()
 
 
 def _is_similar_title(title_key: str, seen_keys: set[str]) -> bool:
@@ -261,7 +335,14 @@ def _is_hedged_item(title: str, description: str, verbatim: str) -> bool:
 
 
 TIMELINE_CUE_PATTERN = re.compile(
-    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4]|week|weeks|month|months|day|days|year|deadline|timeline|launch|by\s+\w+|before\s+\w+|asap|as soon as possible|soon|tomorrow|next\s+\w+|20\d{2})\b",
+    r"(?:"
+    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4]|week|weeks|month|months|day|days|year|deadline|timeline|launch|by\s+\w+|before\s+\w+|asap|as soon as possible|soon|tomorrow|next\s+\w+|20\d{2})\b"
+    r"|ವಾರ|ದಿನ|ತಿಂಗಳು|ಬೇಗ|ತಕ್ಷಣ"
+    r"|सप्ताह|हफ्ते|हफ़्ते|दिन|महीने|महीना|जल्द|तुरंत"
+    r"|వారం|వారాలు|రోజు|నెల|త్వరగా|వెంటనే"
+    r"|வாரம்|நாள்|நாட்கள்|மாதம்|விரைவில்|உடனடியாக"
+    r"|\b\d+\b"
+    r")",
     re.IGNORECASE,
 )
 
@@ -292,11 +373,18 @@ def _has_unstated_inference(title: str, description: str, source_text: str) -> b
     return False
 
 
-def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) -> AnalyzeResponse:
+def _normalize_and_verify_analysis(
+    brief: AnalyzeResponse,
+    client_request: str,
+    lang_info: DetectedLanguageInfo | None = None,
+) -> AnalyzeResponse:
     """Enforce grounding, deduplication, and Confirmed/Unclear/Missing invariants."""
     seen_titles: set[str] = set()
     confirmed: list[ConfirmedRequirement] = []
     unclear: list[UnclearRequirement] = []
+    keep_translation = bool(
+        lang_info and (lang_info.output_language != lang_info.detected_language or lang_info.is_mixed)
+    )
 
     # First pass: verify unclear requirements so hedged topics stay in unclear if duplicated
     for item in brief.unclear_requirements:
@@ -305,6 +393,9 @@ def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) 
         if not verbatim or not title_key or _is_similar_title(title_key, seen_titles):
             continue
         seen_titles.add(title_key)
+        translation = item.evidence_translation.strip() if keep_translation else ""
+        if translation.lower() == verbatim.lower():
+            translation = ""
         unclear.append(
             UnclearRequirement(
                 id=f"unc-{len(unclear) + 1}",
@@ -312,6 +403,7 @@ def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) 
                 description=item.description.strip(),
                 impact=item.impact.strip(),
                 evidence=verbatim,
+                evidence_translation=translation,
             )
         )
 
@@ -325,6 +417,10 @@ def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) 
             continue
         seen_titles.add(title_key)
 
+        translation = item.evidence_translation.strip() if keep_translation else ""
+        if translation.lower() == verbatim.lower():
+            translation = ""
+
         if _is_hedged_item(item.title, item.description, verbatim):
             unclear.append(
                 UnclearRequirement(
@@ -333,6 +429,7 @@ def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) 
                     description=item.description.strip(),
                     impact="Uses tentative or open-ended wording that needs client confirmation before scoping.",
                     evidence=verbatim,
+                    evidence_translation=translation,
                 )
             )
             continue
@@ -343,6 +440,7 @@ def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) 
                 title=item.title.strip(),
                 description=item.description.strip(),
                 evidence=verbatim,
+                evidence_translation=translation,
             )
         )
 
@@ -403,38 +501,63 @@ def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) 
 
     # Verify vague_terms and contradictions against original client text
     vague_terms: list[VagueTerm] = []
-    seen_vague: set[tuple[str, str]] = set()
+    seen_vague_terms: set[str] = set()
     for vt in brief.vague_terms:
         verbatim = _snap_to_verbatim_phrase(vt.source_phrase, client_request)
         if not verbatim:
             continue
-        dedup_key = (_normalized_key(vt.term), verbatim.lower())
-        if dedup_key in seen_vague:
+        term_key = _normalized_key(vt.term)
+        if not term_key or _is_similar_title(term_key, seen_vague_terms):
             continue
-        seen_vague.add(dedup_key)
+        seen_vague_terms.add(term_key)
         vague_terms.append(
             VagueTerm(
                 term=vt.term.strip(),
                 source_phrase=verbatim,
+                category=vt.category,
+                risk_level=vt.risk_level,
                 reason=vt.reason.strip(),
+                impact=vt.impact.strip() or "May expand project scope, timeline, or cost without clearer criteria.",
+                clarification_question=(
+                    vt.clarification_question.strip()
+                    or f'What specific expectations or boundaries do you have for "{vt.term.strip()}"?'
+                ),
             )
         )
 
+    vague_terms.sort(key=lambda vt: PRIORITY_ORDER.get(vt.risk_level, 1))
+
     contradictions: list[Contradiction] = []
+    seen_contradictions: set[tuple[str, ...]] = set()
+    seen_contradiction_titles: set[str] = set()
     for con in brief.contradictions:
         grounded_phrases: list[str] = []
         for phrase in con.source_phrases:
             verbatim = _snap_to_verbatim_phrase(phrase, client_request)
             if verbatim and verbatim not in grounded_phrases:
                 grounded_phrases.append(verbatim)
-        if len(grounded_phrases) >= 2:
-            contradictions.append(
-                Contradiction(
-                    summary=con.summary.strip(),
-                    details=con.details.strip(),
-                    source_phrases=grounded_phrases,
-                )
+        if len(grounded_phrases) < 2:
+            continue
+        phrase_sig = tuple(sorted(_normalized_key(p) for p in grounded_phrases))
+        summary_key = _normalized_key(con.summary)
+        if phrase_sig in seen_contradictions or (
+            summary_key and _is_similar_title(summary_key, seen_contradiction_titles)
+        ):
+            continue
+        seen_contradictions.add(phrase_sig)
+        if summary_key:
+            seen_contradiction_titles.add(summary_key)
+        contradictions.append(
+            Contradiction(
+                summary=con.summary.strip(),
+                details=con.details.strip(),
+                source_phrases=grounded_phrases,
+                clarification_question=(
+                    con.clarification_question.strip()
+                    or "Which of these conflicting requirements should take priority for this project?"
+                ),
             )
+        )
 
     score_val = max(0, min(100, brief.clarity_score.score))
     raw_timeline = brief.project_overview.target_timeline.strip() or "Not specified"
@@ -448,7 +571,15 @@ def _normalize_and_verify_analysis(brief: AnalyzeResponse, client_request: str) 
         summary=brief.project_overview.summary.strip(),
     )
 
+    resolved_lang_info = LanguageInfo(
+        detected_language=lang_info.detected_language if lang_info else "English",
+        output_language=lang_info.output_language if lang_info else "English",
+        is_mixed=lang_info.is_mixed if lang_info else False,
+        languages_detected=lang_info.languages_detected if lang_info else ["English"],
+    )
+
     return AnalyzeResponse(
+        language_info=resolved_lang_info,
         project_overview=overview,
         confirmed_requirements=confirmed,
         unclear_requirements=unclear,
@@ -526,7 +657,11 @@ def _inject_placeholder_ids(parsed: Any) -> Any:
     return parsed
 
 
-def _parse_structured_brief(raw_text: str, client_request: str) -> AnalyzeResponse:
+def _parse_structured_brief(
+    raw_text: str,
+    client_request: str,
+    lang_info: DetectedLanguageInfo | None = None,
+) -> AnalyzeResponse:
     json_text = _extract_json_text(raw_text)
     try:
         parsed = json.loads(json_text)
@@ -539,14 +674,31 @@ def _parse_structured_brief(raw_text: str, client_request: str) -> AnalyzeRespon
     except ValidationError as exc:
         raise AIServiceError("AI returned structured output that failed schema validation.") from exc
 
-    return _normalize_and_verify_analysis(validated, client_request)
+    return _normalize_and_verify_analysis(validated, client_request, lang_info)
 
 
-async def analyze_with_adaption(client_request: str, settings: Settings | None = None) -> AnalyzeResponse:
+async def analyze_with_adaption(
+    client_request: str,
+    settings: Settings | None = None,
+    output_language: str = "auto",
+) -> AnalyzeResponse:
     """Send client_request to Adaption Labs Responses API and return validated AnalyzeResponse."""
     cfg = settings or get_settings()
     if not cfg.adaption_api_key:
         raise AIConfigurationError("ADAPTION_API_KEY is not configured on the server.")
+
+    lang_info = detect_input_language(client_request, output_language)
+    mixed_note = (
+        f" (mixed-language input: {', '.join(lang_info.languages_detected)})"
+        if lang_info.is_mixed
+        else ""
+    )
+    user_input = (
+        f"[Language Settings]\n"
+        f"- Detected Input Language: {lang_info.detected_language}{mixed_note}\n"
+        f"- Required Output Language: {lang_info.output_language}\n\n"
+        f"[Original Client Request]\n{client_request}"
+    )
 
     url = f"{cfg.adaption_base_url}/api/v1/responses"
     headers = {
@@ -556,9 +708,9 @@ async def analyze_with_adaption(client_request: str, settings: Settings | None =
     payload = {
         "model": cfg.adaption_model,
         "instructions": SYSTEM_INSTRUCTIONS,
-        "input": client_request,
+        "input": user_input,
         "temperature": 0.6,
-        "max_output_tokens": 16384,
+        "max_output_tokens": 32768,
         "reasoning": {"effort": "low"},
         "store": False,
         "text": {
@@ -584,7 +736,20 @@ async def analyze_with_adaption(client_request: str, settings: Settings | None =
     if response.status_code in (401, 403):
         raise AIConfigurationError("Adaption Labs API authentication failed. Check server API key configuration.")
     if response.status_code >= 400:
-        raise AIServiceError(f"Adaption Labs API returned an error (HTTP {response.status_code}).")
+        detail_msg = ""
+        try:
+            err_body = response.json()
+            if isinstance(err_body, dict):
+                err_obj = err_body.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    detail_msg = f" ({err_obj['message']})"
+                elif isinstance(err_obj, str):
+                    detail_msg = f" ({err_obj})"
+        except ValueError:
+            pass
+        raise AIServiceError(
+            f"Adaption Labs API returned an error (HTTP {response.status_code}){detail_msg}."
+        )
 
     try:
         response_json = response.json()
@@ -608,4 +773,4 @@ async def analyze_with_adaption(client_request: str, settings: Settings | None =
         raise AIServiceError("AI response was truncated before completion.")
 
     output_text = _extract_output_text(response_json)
-    return _parse_structured_brief(output_text, client_request)
+    return _parse_structured_brief(output_text, client_request, lang_info)

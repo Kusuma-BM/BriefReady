@@ -12,6 +12,7 @@ export function RequirementSection({
   items,
   supportsEvidence = false,
   supportsImpact = false,
+  readOnly = false,
   onChangeItems,
 }) {
   const [editingId, setEditingId] = useState(null)
@@ -161,26 +162,28 @@ export function RequirementSection({
             <article key={item.id} className="req-item">
               <div className="req-item-header">
                 <h3 className="req-item-title">{item.title}</h3>
-                <div className="item-actions">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => beginEdit(item)}
-                    aria-label={`Edit ${item.title}`}
-                    title="Edit"
-                  >
-                    <EditIcon />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn icon-btn-danger"
-                    onClick={() => handleDelete(item.id)}
-                    aria-label={`Remove ${item.title}`}
-                    title="Remove"
-                  >
-                    <TrashIcon />
-                  </button>
-                </div>
+                {!readOnly && (
+                  <div className="item-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => beginEdit(item)}
+                      aria-label={`Edit ${item.title}`}
+                      title="Edit"
+                    >
+                      <EditIcon />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-danger"
+                      onClick={() => handleDelete(item.id)}
+                      aria-label={`Remove ${item.title}`}
+                      title="Remove"
+                    >
+                      <TrashIcon />
+                    </button>
+                  </div>
+                )}
               </div>
               <p className="req-item-desc">{item.description}</p>
               {item.impact && (
@@ -190,8 +193,16 @@ export function RequirementSection({
               )}
               {item.evidence && (
                 <blockquote className="evidence-quote">
-                  <span className="evidence-quote-label">Evidence</span>
-                  &ldquo;{item.evidence}&rdquo;
+                  <div>
+                    <span className="evidence-quote-label">Evidence</span>
+                    &ldquo;{item.evidence}&rdquo;
+                  </div>
+                  {item.evidenceTranslation && (
+                    <div className="evidence-translation">
+                      <span className="evidence-translation-label">Translation:</span>{' '}
+                      {item.evidenceTranslation}
+                    </div>
+                  )}
                 </blockquote>
               )}
             </article>
@@ -201,7 +212,7 @@ export function RequirementSection({
         {isAdding && renderForm(handleSaveNew, () => setIsAdding(false), 'Add Item')}
       </div>
 
-      {!isAdding && (
+      {!readOnly && !isAdding && (
         <button type="button" className="add-row-trigger" onClick={beginAdd}>
           <PlusIcon />
           Add {title.replace(' Requirements', '')} Item

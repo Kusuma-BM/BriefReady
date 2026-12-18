@@ -1,8 +1,16 @@
-import { EXAMPLE_REQUESTS, MAX_INPUT_CHARS, MIN_INPUT_CHARS } from '../utils/briefHelpers'
+import {
+  detectInputLanguagePreview,
+  EXAMPLE_REQUESTS,
+  MAX_INPUT_CHARS,
+  MIN_INPUT_CHARS,
+  OUTPUT_LANGUAGE_OPTIONS,
+} from '../utils/briefHelpers'
 import { AlertIcon, SparklesIcon } from './Icons'
 
 export function InputView({
   rawInput,
+  outputLanguage,
+  onOutputLanguageChange,
   onInputChange,
   validationError,
   analysisError,
@@ -15,6 +23,7 @@ export function InputView({
   const charCount = rawInput.length
   const isOverLimit = charCount > MAX_INPUT_CHARS
   const isNearLimit = charCount > MAX_INPUT_CHARS * 0.9 && !isOverLimit
+  const detectedPreview = detectInputLanguagePreview(rawInput)
 
   function handleSubmit(event) {
     event.preventDefault()
@@ -130,6 +139,41 @@ export function InputView({
             </div>
           </div>
         )}
+
+        <div className="language-controls-bar">
+          <div className="detected-lang-group">
+            <span className="examples-label">Input Language:</span>
+            {detectedPreview ? (
+              <span className="lang-detected-badge">
+                Detected: {detectedPreview.detectedLanguage}
+                {detectedPreview.isMixed
+                  ? ` (Mixed: ${detectedPreview.languagesDetected.join(' + ')})`
+                  : ''}
+              </span>
+            ) : (
+              <span className="lang-hint-badge">
+                Auto-detect (English, Kannada, Hindi, Telugu, Tamil)
+              </span>
+            )}
+          </div>
+
+          <label className="output-lang-control" htmlFor="output-language-select">
+            <span className="examples-label">Output Language:</span>
+            <select
+              id="output-language-select"
+              className="lang-select"
+              value={outputLanguage}
+              onChange={(e) => onOutputLanguageChange(e.target.value)}
+              disabled={isLoading}
+            >
+              {OUTPUT_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
 
         <div className="input-footer">
           <span className="footer-note">Analyzed via the BriefReady FastAPI backend.</span>
