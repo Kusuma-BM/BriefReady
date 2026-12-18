@@ -4,11 +4,30 @@ import { AlertIcon, SparklesIcon } from './Icons'
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
+const DEMO_ACCOUNTS = {
+  customer: {
+    email: 'demo.customer@briefready.app',
+    password: 'BriefReady@Demo2026',
+  },
+  developer: {
+    email: 'demo.developer@briefready.app',
+    password: 'BriefReady@Demo2026',
+  },
+}
+
 export function LoginPage({ onAuthSuccess, onNavigateRegister }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+
+  function handleFillDemo(role) {
+    const account = DEMO_ACCOUNTS[role]
+    if (!account) return
+    setEmail(account.email)
+    setPassword(account.password)
+    if (error) setError('')
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -47,6 +66,45 @@ export function LoginPage({ onAuthSuccess, onNavigateRegister }) {
         <p className="auth-subtitle">
           Access your Customer or Developer workspace to scope, review, and export project briefs.
         </p>
+
+        <div
+          style={{
+            marginBottom: 18,
+            padding: '12px 14px',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--bg-subtle)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div
+            style={{
+              fontSize: 12.5,
+              fontWeight: 700,
+              color: 'var(--text-secondary)',
+              marginBottom: 8,
+            }}
+          >
+            Try BriefReady Demo
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isSubmitting}
+              onClick={() => handleFillDemo('customer')}
+            >
+              Try Customer Demo
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isSubmitting}
+              onClick={() => handleFillDemo('developer')}
+            >
+              Try Developer Demo
+            </button>
+          </div>
+        </div>
 
         <form className="auth-form" onSubmit={handleSubmit} noValidate>
           <label className="field-label" htmlFor="login-email">
