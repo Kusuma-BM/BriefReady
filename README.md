@@ -302,23 +302,22 @@ Explore the detailed project documents:
 - [Software Project Documentation](docs/PROJECT_DOCUMENTATION.md)
 - [Product Roadmap](docs/ROADMAP.md)
 
-# Application Screenshots
+## Application Screenshots
 
-## Login and Registration
-![Login](screenshots/Login.png)
+### Login and Registration
+![BriefReady Login](docs/screenshots/Login.png)
 
-## Customer Dashboard
-![Customer Dashboard](screenshots/Customer_dashboard.png)
+### Customer Dashboard
+![Customer Dashboard](docs/screenshots/Customer_dashboard.png)
 
-## Developer Dashboard
-![Developer Dashboard](screenshots/developer_dashboard.png)
+### Developer Dashboard
+![Developer Dashboard](docs/screenshots/developer_dashboard.png)
 
-## AI Analysis
-![AI Analysis](screenshots/ai-analysis.png)
+### AI Analysis
+![AI Analysis](docs/screenshots/ai-analysis.png)
 
-## Clarification and Project Brief
-![Clarification and Brief](screenshots/clarification_brief.png)
-
+### Clarification and Project Brief
+![Clarification and Brief](docs/screenshots/clarification_brief.png)
 
 ## 14. Conclusion
 
